@@ -1,0 +1,14 @@
+name: test
+on: [push, pull_request]
+jobs:
+  entry:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run entry (copies POSTS.json to output)
+        run: mkdir -p out && MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
+      - name: Check POSTS.json lists 4 posts
+        run: node -e "const p=require('./out/POSTS.json'); if(!Array.isArray(p.posts)||p.posts.length!==4) throw new Error('expected 4 posts'); for(const u of p.posts){ if(!/^https:\/\/x\.com\/[^/]+\/status\/\d+$/.test(u)) throw new Error('bad URL: '+u); } console.log('POSTS.json OK:', p.posts.length, 'posts');"
