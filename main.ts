@@ -1,98 +1,109 @@
-// Boost X entry program (Node 22, standard library only, no network).
+// Boost X Daily entry — checks the post list, then hands it to the grader.
 //
-// It checks POSTS.json first, then copies it to the output directory.
-// The entry itself is the posts on X: up to 4 of your own posts, all from
-// one public account, each quoting or replying to a different make.fun post.
-// The house reads POSTS.json from the repository and counts each post's
-// reposts, quotes and likes on X; nothing this program writes is scored.
+// The four X posts are the entry. Each one quotes a different make.fun
+// post, all from the same public account, and this program only makes
+// sure the list in POSTS.json is well formed before copying it to the
+// output folder. The house reads the posts themselves from X and adds
+// up their reposts, quotes and likes; nothing written here is scored.
 //
-// Usage outside the grader's container:
+// Run it the way the grader does:
 //   mkdir -p out && MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
 
 import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const BOT_DIR = process.env.MAKEFUN_BOT_DIR ?? '/bot';
-const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const SOURCE_DIR = process.env.MAKEFUN_BOT_DIR ?? '/bot';
+const DEST_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-function fail(message: string): never {
-  console.error(`Invalid POSTS.json: ${message}`);
+function die(reason: string): never {
+  console.error(`POSTS.json is not usable: ${reason}`);
   process.exit(1);
 }
 
-// Before copying, check the list the house will grade: 1 to 4 posts,
-// each a status address on x.com or twitter.com, all from the same
-// X account. A bad list stops the run here instead of reaching output.
-function checkPosts(): void {
-  let raw: string;
+// A status link looks like x.com/<handle>/status/<digits> (or the same
+// on twitter.com). Returns the handle in lower case, or nothing when the
+// address is not a status link at all.
+function handleOf(address: string): string | null {
+  let parsed: URL;
   try {
-    raw = readFileSync(join(BOT_DIR, 'POSTS.json'), 'utf8');
-  } catch (err) {
-    fail(`could not be read from ${BOT_DIR}: ${(err as Error).message}`);
+    parsed = new URL(address);
+  } catch {
+    return null;
   }
+  const host = parsed.hostname.toLowerCase();
+  const onX = host === 'x.com' || host === 'www.x.com';
+  const onTwitter =
+    host === 'twitter.com' ||
+    host === 'www.twitter.com' ||
+    host === 'mobile.twitter.com';
+  if (!onX && !onTwitter) return null;
 
-  let data: unknown;
-  try {
-    data = JSON.parse(raw!);
-  } catch (err) {
-    fail(`is not valid JSON: ${(err as Error).message}`);
-  }
-
-  if (typeof data !== 'object' || data === null || !('posts' in data)) {
-    fail('must be an object with a "posts" list.');
-  }
-
-  const posts = (data as { posts: unknown }).posts;
-  if (!Array.isArray(posts)) {
-    fail('"posts" must be a list of post addresses.');
-  }
-  if (posts.length < 1 || posts.length > 4) {
-    fail(`must hold 1 to 4 posts, but holds ${posts.length}.`);
-  }
-
-  let handle: string | null = null;
-  for (const item of posts) {
-    if (typeof item !== 'string' || item.length === 0) {
-      fail('every post must be a text address, not an empty value.');
-    }
-
-    let url: URL;
-    try {
-      url = new URL(item);
-    } catch {
-      fail(`"${item}" is not a valid address.`);
-    }
-
-    const host = url!.hostname.toLowerCase();
-    const isX = host === 'x.com' || host === 'www.x.com';
-    const isTwitter =
-      host === 'twitter.com' ||
-      host === 'www.twitter.com' ||
-      host === 'mobile.twitter.com';
-    if (!isX && !isTwitter) {
-      fail(`"${item}" is not an x.com or twitter.com address.`);
-    }
-
-    const parts = url!.pathname.split('/').filter((part) => part.length > 0);
-    if (parts.length !== 3 || parts[1] !== 'status' || !/^\d+$/.test(parts[2])) {
-      fail(`"${item}" is not a status address like x.com/<handle>/status/<id>.`);
-    }
-
-    const thisHandle = parts[0].toLowerCase();
-    if (handle === null) {
-      handle = thisHandle;
-    } else if (thisHandle !== handle) {
-      fail(`all posts must come from one X account: "${item}" is by ${parts[0]}, not ${handle}.`);
-    }
-  }
+  const segments = parsed.pathname.split('/').filter((s) => s !== '');
+  if (segments.length !== 3) return null;
+  if (segments[1] !== 'status') return null;
+  if (!/^[0-9]+$/.test(segments[2])) return null;
+  if (segments[0].length === 0) return null;
+  return segments[0].toLowerCase();
 }
 
-checkPosts();
+function loadPostList(): string[] {
+  let text: string;
+  try {
+    text = readFileSync(join(SOURCE_DIR, 'POSTS.json'), 'utf8');
+  } catch (err) {
+    die(`could not read it from ${SOURCE_DIR}: ${(err as Error).message}`);
+  }
 
-mkdirSync(OUTPUT_DIR, { recursive: true });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text!);
+  } catch (err) {
+    die(`is not valid JSON: ${(err as Error).message}`);
+  }
+
+  if (typeof parsed !== 'object' || parsed === null || !('posts' in parsed)) {
+    die('must be an object holding a "posts" list.');
+  }
+  const posts = (parsed as { posts: unknown }).posts;
+  if (!Array.isArray(posts)) {
+    die('"posts" must be a list.');
+  }
+  if (posts.length < 1 || posts.length > 4) {
+    die(`must name 1 to 4 posts, but names ${posts.length}.`);
+  }
+
+  let firstHandle: string | null = null;
+  const seenIds = new Set<string>();
+  for (const entry of posts) {
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      die('every entry must be a non-empty address.');
+    }
+    const handle = handleOf(entry);
+    if (handle === null) {
+      die(`"${entry}" is not an x.com or twitter.com status address.`);
+    }
+    // The house reads a post named twice only once, so catch it here.
+    const postId = new URL(entry).pathname.split('/').filter((s) => s !== '')[2];
+    if (seenIds.has(postId)) {
+      die(`"${entry}" names a post already in the list — name each post once.`);
+    }
+    seenIds.add(postId);
+    if (firstHandle === null) {
+      firstHandle = handle;
+    } else if (handle !== firstHandle) {
+      die(`every post must be from one account — "${entry}" is from @${handle}, the rest from @${firstHandle}.`);
+    }
+  }
+  return posts as string[];
+}
+
+const posts = loadPostList();
+console.log(`POSTS.json OK: ${posts.length} post(s) from one account.`);
+
+mkdirSync(DEST_DIR, { recursive: true });
 try {
-  copyFileSync(join(BOT_DIR, 'POSTS.json'), join(OUTPUT_DIR, 'POSTS.json'));
+  copyFileSync(join(SOURCE_DIR, 'POSTS.json'), join(DEST_DIR, 'POSTS.json'));
 } catch (err) {
-  console.error(`POSTS.json could not be copied from ${BOT_DIR}: ${(err as Error).message}`);
+  console.error(`POSTS.json could not be copied: ${(err as Error).message}`);
   process.exit(1);
 }
